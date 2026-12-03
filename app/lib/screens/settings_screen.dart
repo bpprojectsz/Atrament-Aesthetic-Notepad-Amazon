@@ -19,6 +19,7 @@ import '../core/utils/app_theme.dart';
 import '../core/utils/constants.dart';
 import '../core/utils/error_handler.dart';
 import '../core/utils/locale_utils.dart';
+import '../platform/admob_service.dart';
 import '../platform/consent_service.dart';
 import '../platform/debug_log_service.dart';
 import '../platform/notification_service.dart';
@@ -178,9 +179,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // reports no result, so there is nothing to show on failure.
   Future<void> _rateApp() => EngagementService.instance.openStoreListingForReview();
 
-  // Amazon: the consent service refreshes its own state after the form.
-  Future<void> _openPrivacyChoices() =>
-      ConsentService.instance.showPrivacyOptions();
+  Future<void> _openPrivacyChoices() async {
+    await ConsentService.instance.showPrivacyOptions();
+    await AdMobService.instance.onConsentChanged();
+  }
 
   /// Turning the lock on or off requires authenticating, so a phone that
   /// is merely left unlocked can't have its note lock removed.

@@ -5,144 +5,220 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../core/utils/error_handler.dart';
 
-/// Wraps Google's User Messaging Platform (UMP) SDK, bundled inside
-/// `google_mobile_ads`. Owns the consent state; `AdMobService` and the
-/// Settings screen query this class rather than touching the UMP SDK
-/// directly.
+/// What to do after asking Google about consent.
+@immutable
+class ConsentOutcome {
+  const ConsentOutcome({
+    required this.requestAds,
+    required this.retryOnForeground,
+    required this.showPrivacyChoices,
+  });
+
+  /// Whether ads may be requested now.
+  final bool requestAds;
+
+  /// Whether to ask Google once more the next time the app returns to the
+  /// foreground (only after an error reading Google's answer).
+  final bool retryOnForeground;
+
+  /// Whether Settings should show the "Privacy choices" row.
+  final bool showPrivacyChoices;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ConsentOutcome &&
+      other.requestAds == requestAds &&
+      other.retryOnForeground == retryOnForeground &&
+      other.showPrivacyChoices == showPrivacyChoices;
+
+  @override
+  int get hashCode =>
+      Object.hash(requestAds, retryOnForeground, showPrivacyChoices);
+
+  @override
+  String toString() => 'ConsentOutcome(requestAds: $requestAds, '
+      'retryOnForeground: $retryOnForeground, '
+      'showPrivacyChoices: $showPrivacyChoices)';
+}
+
+/// The one place that decides what a consent answer means (decision D-071).
 ///
-/// Required by Google's EU User Consent Policy for users in the EEA,
-/// the UK, and Switzerland. Outside those regions the UMP SDK reports
-/// that no form is required, and [canRequestAds] returns true on the
-/// first check without any UI.
+/// - [canRequestAds] true: request ads.
+/// - [canRequestAds] false (including a user who declined): do not request.
+///   Google's answer is followed as given, and it is never retried.
+/// - [canRequestAds] null, meaning reading Google's answer failed or timed
+///   out: request ads, and ask again once at the next foreground. After a
+///   retry ([isRetry]) that fails again, ads stay allowed and there is no
+///   further retry.
+///
+/// A failed consent-info update or form is not an input here: the caller
+/// still reads Google's saved answer afterwards and passes that in.
+///
+/// [privacyOptionsRequired] null (unreadable) keeps the row as it was
+/// ([previousShowPrivacyChoices]).
+ConsentOutcome consentOutcome({
+  required bool? canRequestAds,
+  required bool? privacyOptionsRequired,
+  bool previousShowPrivacyChoices = false,
+  bool isRetry = false,
+}) {
+  return ConsentOutcome(
+    requestAds: canRequestAds ?? true,
+    retryOnForeground: canRequestAds == null && !isRetry,
+    showPrivacyChoices: privacyOptionsRequired ?? previousShowPrivacyChoices,
+  );
+}
+
+/// Google's User Messaging Platform (UMP) consent flow. Ads for users in
+/// the EEA / UK are requested only according to Google's own answer (see
+/// [consentOutcome]); a user who declines gets whatever Google allows.
+///
+/// If Google's answer cannot be read at all (an error or a timeout), ads
+/// are allowed and the question is asked once more when the app returns to
+/// the foreground. The consent message itself is configured in the AdMob
+/// console; until one is published (and real AdMob IDs are used) the form
+/// simply never appears.
 class ConsentService {
   ConsentService._internal();
 
-  static final ConsentService instance = ConsentService._internal();
+  /// Replaceable for tests.
+  static ConsentService instance = ConsentService._internal();
 
-  bool _initialized = false;
+  @visibleForTesting
+  ConsentService.forTesting();
 
-  /// Flips to true once the UMP SDK confirms ads may be requested for
-  /// the current session. `AdMobService` gates initialization on this.
-  final ValueNotifier<bool> canRequestAds = ValueNotifier(false);
+  /// True when the user must be offered a way to change their consent
+  /// later (a "Privacy choices" entry in Settings).
+  final ValueNotifier<bool> privacyOptionsRequired = ValueNotifier<bool>(false);
 
-  /// True when the UMP SDK reports a publisher-rendered privacy options
-  /// entry point is required (typically only in regulated regions).
-  /// The Settings screen shows or hides its privacy-options row on this.
-  final ValueNotifier<bool> privacyOptionsRequired = ValueNotifier(false);
+  static const Duration _infoUpdateTimeout = Duration(seconds: 15);
+  static const Duration _readTimeout = Duration(seconds: 10);
 
-  bool get isInitialized => _initialized;
+  bool _retryPending = false;
 
-  /// Runs the full consent flow:
-  ///   1. requestConsentInfoUpdate on every app launch
-  ///   2. loadAndShowConsentFormIfRequired when the SDK says a form is due
-  ///   3. refresh [canRequestAds] and [privacyOptionsRequired]
-  ///
-  /// Safe to call once at startup. Returns after the consent decision
-  /// for the current session is known. If the update fails (offline,
-  /// transient network), the SDK falls back to the previous session's
-  /// consent state — a returning user who already consented keeps ads.
-  Future<void> initialize({ConsentDebugSettings? debugSettings}) async {
-    if (_initialized) return;
-    _initialized = true;
+  /// True while one foreground retry is still owed.
+  @visibleForTesting
+  bool get retryPending => _retryPending;
 
-    final params = ConsentRequestParameters(
-      consentDebugSettings: debugSettings,
-    );
+  /// Updates consent info and shows the consent form if one is required.
+  /// Returns whether ads may now be requested. Never throws.
+  Future<bool> gatherConsent() async =>
+      (await _gather(isRetry: false)).requestAds;
 
-    final completer = Completer<void>();
-
-    try {
-      ConsentInformation.instance.requestConsentInfoUpdate(
-        params,
-        () {
-          ConsentForm.loadAndShowConsentFormIfRequired((formError) {
-            if (formError != null) {
-              ErrorHandler.report(
-                Exception(formError.message),
-                StackTrace.current,
-                message: 'Consent form failed to show',
-                context: 'consent_service.loadAndShowConsentForm',
-                severity: ErrorSeverity.warning,
-              );
-            }
-            unawaited(_completeRefresh(completer));
-          });
-        },
-        (formError) {
-          // Network or config error. Fall through to the cached state.
-          ErrorHandler.report(
-            Exception(formError.message),
-            StackTrace.current,
-            message: 'Consent info update failed',
-            context: 'consent_service.requestConsentInfoUpdate',
-            severity: ErrorSeverity.warning,
-          );
-          unawaited(_completeRefresh(completer));
-        },
-      );
-    } catch (error, stackTrace) {
-      ErrorHandler.report(
-        error,
-        stackTrace,
-        message: 'Consent info request threw',
-        context: 'consent_service.initialize',
-        severity: ErrorSeverity.warning,
-      );
-      unawaited(_completeRefresh(completer));
-    }
-
-    await completer.future;
+  /// Asks Google once more, but only if an earlier read failed. Returns
+  /// null when nothing was owed, otherwise whether ads may be requested.
+  /// Owed at most once: the flag is cleared before asking.
+  Future<bool?> retryIfNeeded() async {
+    if (!_retryPending) return null;
+    _retryPending = false;
+    return (await _gather(isRetry: true)).requestAds;
   }
 
-  Future<void> _completeRefresh(Completer<void> completer) async {
-    await _refreshState();
-    if (!completer.isCompleted) completer.complete();
-  }
-
-  Future<void> _refreshState() async {
+  Future<ConsentOutcome> _gather({required bool isRetry}) async {
     try {
-      canRequestAds.value = await ConsentInformation.instance.canRequestAds();
-    } catch (_) {
-      // Leave previous value in place.
-    }
-    try {
-      final status =
-          await ConsentInformation.instance.getPrivacyOptionsRequirementStatus();
-      privacyOptionsRequired.value =
-          status == PrivacyOptionsRequirementStatus.required;
-    } catch (_) {
-      privacyOptionsRequired.value = false;
-    }
-  }
-
-  /// Shows the Google-rendered privacy options form. Safe to call
-  /// unconditionally — the UMP SDK no-ops when no entry point is
-  /// required for the current user.
-  Future<void> showPrivacyOptions() async {
-    try {
-      await ConsentForm.showPrivacyOptionsForm((formError) {
-        if (formError != null) {
-          ErrorHandler.report(
-            Exception(formError.message),
-            StackTrace.current,
-            message: 'Privacy options form failed',
-            context: 'consent_service.showPrivacyOptions',
-            severity: ErrorSeverity.warning,
-          );
-        }
+      await _updateConsentInfo();
+      await ConsentForm.loadAndShowConsentFormIfRequired((FormError? error) {
+        if (error != null) _report(error, 'Consent form dismissed with error');
       });
     } catch (error, stackTrace) {
       ErrorHandler.report(
         error,
         stackTrace,
-        message: 'Privacy options form threw',
+        message: 'Consent flow failed',
+        context: 'consent_service.gatherConsent',
+        severity: ErrorSeverity.warning,
+      );
+    }
+    return _evaluate(isRetry: isRetry);
+  }
+
+  Future<void> _updateConsentInfo() {
+    final completer = Completer<void>();
+    ConsentInformation.instance.requestConsentInfoUpdate(
+      ConsentRequestParameters(),
+      () {
+        if (!completer.isCompleted) completer.complete();
+      },
+      (FormError error) {
+        _report(error, 'Consent info update failed');
+        if (!completer.isCompleted) completer.complete();
+      },
+    );
+    return completer.future.timeout(_infoUpdateTimeout, onTimeout: () {});
+  }
+
+  /// Reads Google's saved answer (even after a failed update or form) and
+  /// turns it into an outcome with [consentOutcome].
+  Future<ConsentOutcome> _evaluate({required bool isRetry}) async {
+    bool? canRequestAds;
+    try {
+      canRequestAds =
+          await ConsentInformation.instance.canRequestAds().timeout(_readTimeout);
+    } catch (error, stackTrace) {
+      ErrorHandler.report(
+        error,
+        stackTrace,
+        message: 'Could not read ad consent state',
+        context: 'consent_service.refreshState',
+        severity: ErrorSeverity.warning,
+      );
+    }
+    bool? privacyRequired;
+    try {
+      final status = await ConsentInformation.instance
+          .getPrivacyOptionsRequirementStatus()
+          .timeout(_readTimeout);
+      privacyRequired = status == PrivacyOptionsRequirementStatus.required;
+    } catch (error, stackTrace) {
+      ErrorHandler.report(
+        error,
+        stackTrace,
+        message: 'Could not read privacy options status',
+        context: 'consent_service.refreshState',
+        severity: ErrorSeverity.warning,
+      );
+    }
+    final outcome = consentOutcome(
+      canRequestAds: canRequestAds,
+      privacyOptionsRequired: privacyRequired,
+      previousShowPrivacyChoices: privacyOptionsRequired.value,
+      isRetry: isRetry,
+    );
+    privacyOptionsRequired.value = outcome.showPrivacyChoices;
+    _retryPending = outcome.retryOnForeground;
+    return outcome;
+  }
+
+  /// Reads the current consent state without showing anything.
+  Future<bool> refreshState() async =>
+      (await _evaluate(isRetry: false)).requestAds;
+
+  /// Shows the "Privacy choices" form. Returns whether ads may be
+  /// requested afterwards.
+  Future<bool> showPrivacyOptions() async {
+    try {
+      await ConsentForm.showPrivacyOptionsForm((FormError? error) {
+        if (error != null) _report(error, 'Privacy options form error');
+      });
+    } catch (error, stackTrace) {
+      ErrorHandler.report(
+        error,
+        stackTrace,
+        message: 'Privacy options form failed',
         context: 'consent_service.showPrivacyOptions',
         severity: ErrorSeverity.warning,
       );
     }
+    return refreshState();
   }
 
-  /// Test-only: resets the UMP SDK to simulate a fresh install.
-  @visibleForTesting
-  Future<void> reset() => ConsentInformation.instance.reset();
+  void _report(FormError error, String message) {
+    ErrorHandler.report(
+      Exception('${error.errorCode}: ${error.message}'),
+      StackTrace.current,
+      message: message,
+      context: 'consent_service',
+      severity: ErrorSeverity.warning,
+    );
+  }
 }

@@ -151,14 +151,15 @@ topped up on launch, on foreground (at most every 30 min) and on language change
 ### 6.9 Ads and consent (`platform/admob_service.dart`, `platform/consent_service.dart`, `platform/interstitial_service.dart`, `widgets/banner_ad_widget.dart`)
 - Consent (Google UMP) runs after the first frame. `consentOutcome` decides: Google yes → request ads; Google no (also after a decline) → no ads;
   an error/timeout reading Google's answer → **ads allowed**, with **one** retry at the next foreground (`AdMobService.retryConsentIfNeeded`, called from the
-  resume handler). A failed update/form still reads Google's saved status. A "no" answer later (retry, or consent withdrawn via Privacy choices) blocks ad
-  requests even if the SDK is already running. The "Privacy choices" row appears in Settings where Google says it is required.
+  resume handler). A failed update/form still reads Google's saved status. The app never blocks ads itself after a consent change (no stop flag, D-125): a
+  later consent change can start the SDK if ads are now allowed, but never stops a running one; Google's consent status decides what is served. The "Privacy choices" row appears in Settings where Google says it is required.
 - Banner on the notebook screen and Settings (not Home, not the editor, not Premium), retried at 30/60/120 s after a failed load. Paying users get no banner
   (the ad-free flag is cached so there is no flash).
 - Interstitial: **one combined counter**. Counting points: editor exit, backgrounding in the editor, rename, move, Home new-note, notebook-screen new-note,
-  notebook create, Edit, export, Share as text, note delete, notebook delete, Settings return, notebook-screen return, paper style chosen. After **9** actions
-  an ad is **pending** and shows on the first counting action once **9 minutes** have passed since the last ad (retry after a failed attempt: 60 s).
-  No session/daily/hourly cap. Autosave never counts. State (`interstitial_action_count`, `interstitial_pending`, `interstitial_last_shown_ms`) is persisted;
+  notebook create, Edit, export, Share as text, note delete, notebook delete, Settings return, notebook-screen return, paper style chosen. **Every** counted
+  action makes an ad due (tally **1**, D-124) and it shows on the first counting action once **9 minutes** have passed since the last ad, or since install for the
+  very first ad (retry after a failed attempt: 60 s). A pending ad is never dropped.
+  No session/daily/hourly cap. Autosave never counts. State (`interstitial_action_count`, `interstitial_pending`, `interstitial_last_shown_ms`, `interstitial_baseline_ms` as the install fallback) is persisted;
   a clock that moved backwards counts as "gap elapsed". `lastShownAt()` feeds the review prompt (batch 14).
 - AdMob IDs are Google's test IDs by owner decision.
 

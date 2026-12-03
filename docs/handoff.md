@@ -49,7 +49,7 @@ with ~150 corrections recorded in `reviews/`, a Premium-screen scroll/overflow f
 
 ## 5. Owner decisions (all answered 21 Nov 2026; recorded as D-090…D-094)
 
-1. **Ad triggers:** 15 counting points through one combined persisted counter; every 9th action makes an ad *pending*; 9-minute gap (D-096…D-098). **Built (batch 12).**
+1. **Ad triggers:** 15 counting points through one combined persisted counter; every counted action makes an ad due (tally 1, D-124); 9-minute gap, also before the first ad (D-096…D-098, D-124). **Built (batch 12).**
 2. **Review prompt:** 20 saves, ≥3 distinct days of use, 60-day repeat, never on the same save as an interstitial nor within 10 minutes of one. **Built (batch 14).**
 3. **Image-PDF memory:** measure first, then fix, then re-measure. **Built (batch 17).**
 4. **`file_picker`:** KEEP; it stays on the outstanding ledger (batch 16 not scheduled).
