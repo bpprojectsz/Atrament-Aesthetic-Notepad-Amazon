@@ -84,7 +84,7 @@ For each screen note:
 Until real AdMob IDs and a published consent message exist, only Google test ads appear and the consent form never shows.
 
 - Banner shows on the notebook screen and Settings, **not** on Home, the editor or Premium.
-- A full-screen ad appears no more than once every 9 minutes after counted actions (save, create, export, delete, Edit, share text, paper style, returning from Settings or a notebook). Do ten quick actions: no ad inside 9 minutes of the last one; the ad should come on the first action after the gap.
+- A full-screen ad appears no more than once every 9 minutes after counted actions (save, create, export, delete, Edit, share text, paper style, returning from Settings or a notebook). Every counted action makes an ad due. The first ad can appear no sooner than 9 minutes after install. Do several quick actions: no ad inside 9 minutes of the last one; the ad should come on the first action after the gap.
 - Buy / restore "Remove Ads": banners and full-screen ads stop.
 - Privacy choices row (EEA/UK only) reopens Google's form.
 

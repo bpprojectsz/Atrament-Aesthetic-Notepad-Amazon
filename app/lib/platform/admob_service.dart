@@ -20,15 +20,24 @@ class AdMobService {
 
   static final AdMobService instance = AdMobService._internal();
 
+  /// Initialization has been attempted (guards against running twice).
   bool _initialized = false;
+
+  /// The Mobile Ads SDK has actually been started. It is only started once
+  /// the consent flow says ads may be requested.
+  bool _sdkStarted = false;
   bool _initializationFailed = false;
+
 
   /// Flipped to true once the SDK finishes initializing successfully.
   /// Banner call sites listen for the false-to-true transition to retry
   /// a load that was requested before the SDK was ready.
   final ValueNotifier<bool> availability = ValueNotifier(false);
 
-  bool get isAvailable => _initialized && !_initializationFailed;
+  /// True once the SDK is running. The app never blocks ads itself after a
+  /// consent change: once the SDK is started, Google's consent status
+  /// decides what is served (owner decision D-124).
+  bool get isAvailable => _sdkStarted && !_initializationFailed;
 
   String get bannerAdUnitId {
     if (Platform.isIOS) {
@@ -76,26 +85,47 @@ class AdMobService {
     return completer.future;
   }
 
-  /// Initializes the Mobile Ads SDK. Safe to call once at app startup;
+  /// Runs the consent flow, then initializes the Mobile Ads SDK if (and
+  /// only if) ads may be requested. Safe to call once at app startup;
   /// never throws — failures are caught and recorded so [isAvailable]
   /// reports false and callers can skip ad requests entirely.
   Future<void> initialize() async {
     if (_initialized) return;
+    _initialized = true;
 
-    // Gate on UMP consent. If the consent service has not confirmed
-    // ads are allowed for this session, skip initialization. The
-    // listener installed in main.dart retries once consent flips true.
-    if (!ConsentService.instance.canRequestAds.value) {
-      return;
-    }
+    final canRequestAds = await ConsentService.instance.gatherConsent();
+    await _applyConsent(canRequestAds);
+  }
 
+  /// Call after the user changes their privacy choices: starts the SDK if
+  /// ads are now allowed and it was not started yet. It never stops a
+  /// running SDK; Google applies the new choice to what it serves.
+  Future<void> onConsentChanged() async {
+    final canRequestAds = await ConsentService.instance.refreshState();
+    await _applyConsent(canRequestAds);
+  }
+
+  /// Call when the app returns to the foreground. If reading Google's
+  /// consent answer failed earlier, asks again, once (see [consentOutcome]).
+  Future<void> retryConsentIfNeeded() async {
+    final canRequestAds = await ConsentService.instance.retryIfNeeded();
+    if (canRequestAds == null) return;
+    await _applyConsent(canRequestAds);
+  }
+
+  Future<void> _applyConsent(bool canRequestAds) async {
+    await _startSdkIfAllowed(canRequestAds);
+    availability.value = isAvailable;
+  }
+
+  Future<void> _startSdkIfAllowed(bool canRequestAds) async {
+    if (!canRequestAds || _sdkStarted) return;
     try {
       await MobileAds.instance.initialize();
-      _initialized = true;
+      _sdkStarted = true;
       availability.value = true;
     } catch (error, stackTrace) {
       _initializationFailed = true;
-      _initialized = true;
       availability.value = false;
       ErrorHandler.report(
         error,

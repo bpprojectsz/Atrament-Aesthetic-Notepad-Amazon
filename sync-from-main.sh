@@ -57,10 +57,8 @@ PROTECTED=(
   "app/lib/core/services/iap_service.dart"
   "app/lib/core/providers/subscription_provider.dart"
   "app/lib/screens/premium_screen.dart"
-  # Ads and consent: production AdMob units, Amazon consent handling.
+  # Ads: production AdMob units (the consent service and main.dart now follow main).
   "app/lib/platform/admob_service.dart"
-  "app/lib/platform/consent_service.dart"
-  "app/lib/main.dart"
   # Review prompt opens the Amazon Appstore listing (5 days, 30-day repeat).
   "app/lib/core/services/engagement_service.dart"
 
@@ -79,7 +77,6 @@ PROTECTED=(
 # They stay deleted.
 ABSENT=(
   "app/test/ads_rules_test.dart"
-  "app/test/consent_service_test.dart"
   "app/test/helpers/fake_store.dart"
   "app/test/iap_service_test.dart"
   "app/test/premium_screen_test.dart"
